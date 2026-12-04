@@ -22,6 +22,8 @@ Pick a state and city under **Properties → Capacity at design conditions** and
 
 The locations are 1,834 US airports in all 50 states (plus Puerto Rico and the US Virgin Islands). Their design days are computed by this project from NOAA's public-domain hourly weather records (ISD-Lite, 2011–2024): the 99% heating and 1% cooling dry bulbs over all hours, with the mean coincident wet bulb. They are not copied from ASHRAE tables, and because recent winters are milder, heating values often run 1–3 °F warmer than older published figures. Enter your own temperatures when a jurisdiction or Manual J calculation specifies them. `pnpm weather` (in `app/`) downloads the records and rebuilds `src/data/design-locations.json` (`--state CA,OR` limits it to some states). The table loads only when the capacity section opens, so it doesn't slow the first page load.
 
+The MCP `evaluate_design` tool also takes "City, ST" for a city with no station of its own: it uses the nearest station within 75 miles (great-circle distance from the Census place centroid in `src/data/us-places.json`, built by `node scripts/build-us-places.mjs` from the public-domain Census Gazetteer) and names that station in `designConditions.locationMatch`.
+
 ## Run it locally
 
 Use Node.js 24 LTS and pnpm 12 (this checkout was checked with Node 24.21.0 and pnpm 12.11.2). Clone the repository and start the app:

@@ -8,26 +8,7 @@ import { evaluate, isCompatible } from "./engine";
 import { appPath, site } from "./site";
 import { encodePdfRequest, MAX_LINK_PAYLOAD, MAX_PDF_SYSTEMS } from "./pdf/request";
 import { wetBulbFromRh } from "./psychro.mjs";
-import designWeather from "@/data/design-locations.json";
-
-interface DesignLocation { id: string; city: string; state: string; elevationFt: number; heatDbF: number; heatWbF?: number; coolDbF: number }
-const LOCATIONS = designWeather.locations as DesignLocation[];
-
-/** "KDEN", "Denver, CO", "Denver CO" or "Sacramento". Returns the match, or the candidates when a city name is ambiguous. */
-function findLocation(q: string): { loc?: DesignLocation; candidates?: DesignLocation[] } {
-  const raw = q.trim();
-  const icao = LOCATIONS.find((l) => l.id.toLowerCase() === raw.toLowerCase());
-  if (icao) return { loc: icao };
-  const m = raw.match(/^(.*?)[,\s]+([A-Za-z]{2})$/);
-  const state = m && LOCATIONS.some((l) => l.state === m[2].toUpperCase()) ? m[2].toUpperCase() : undefined;
-  const city = (state ? m![1] : raw).trim().toLowerCase();
-  const pool = LOCATIONS.filter((l) => !state || l.state === state);
-  const exact = pool.filter((l) => l.city.toLowerCase() === city);
-  const hits = exact.length ? exact : pool.filter((l) => l.city.toLowerCase().startsWith(city));
-  const loose = hits.length ? hits : pool.filter((l) => l.city.toLowerCase().includes(city));
-  if (loose.length === 1 || (loose.length > 1 && new Set(loose.map((l) => l.state)).size === 1)) return { loc: loose[0] };
-  return { candidates: loose.slice(0, 8) };
-}
+import { findLocation, type DesignLocation } from "./design-location";
 
 // Tools exposed at /api/mcp. Same catalog and engine as the designer UI, so answers match what the app shows.
 
@@ -70,7 +51,7 @@ const designShape = {
     mainLineFt: ft("Branch-box systems: outdoor unit to first branch box"),
     brand: z.enum(["ME", "TRME", "ASME"]).optional().describe("Part numbers: Mitsubishi (default), Trane or American Standard"),
     connectionRatio: z.union([z.literal(100), z.literal(130)]).optional().describe("R410A multi-zone max connection ratio, percent (default 130)"),
-    location: z.string().max(60).optional().describe("US design location: \"City, ST\" (e.g. \"Denver, CO\", \"Sacramento, CA\") or airport code (KDEN). Fills design temperatures and altitude from NOAA airport records; explicit temperatures below override it"),
+    location: z.string().max(60).optional().describe("US design location: \"City, ST\" (e.g. \"Denver, CO\", \"Sacramento, CA\") or airport code (KDEN). Fills design temperatures and altitude from NOAA airport records; a city without its own station uses the nearest station within 75 miles (the result says which); explicit temperatures below override it"),
     coolOutdoorDbF: z.number().min(-40).max(130).optional().describe(`Outdoor cooling design dry bulb, °F (default ${DEFAULT_CONDITIONS.coolOutdoorDbF})`),
     heatOutdoorDbF: z.number().min(-40).max(80).optional().describe("Outdoor heating design dry bulb, °F (the normal winter design temperature); wet bulb is derived with heatRhPct"),
     heatRhPct: z.number().min(1).max(100).optional().describe("Outdoor relative humidity at the heating design, % (default 72.8)"),
@@ -85,6 +66,8 @@ interface BuiltDesign {
   idus: IduPlacement[];
   conditions: DesignConditions;
   loc?: DesignLocation;
+  /** Set when the location had no station of its own and the nearest one was used. */
+  locationNote?: string;
 }
 
 /** MCP arguments -> the SystemDesign the web app and engine use, or an error message for the AI. */
@@ -131,7 +114,7 @@ function buildDesign(a: DesignArgs, id = "mcp", name = "MCP design"): BuiltDesig
     mainLineFt: a.mainLineFt,
     settings: { brand: a.brand ?? "ME", connectionRatio: a.connectionRatio ?? 130, conditions },
   };
-  return { design, odu, idus, conditions, loc };
+  return { design, odu, idus, conditions, loc, locationNote: found?.nearest?.note };
 }
 
 export interface McpServerOptions {
@@ -211,7 +194,7 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
     async (a) => {
       const built = buildDesign(a);
       if ("error" in built) return fail(built.error);
-      const { design, odu, idus, conditions, loc } = built;
+      const { design, odu, idus, conditions, loc, locationNote } = built;
       let evaluation;
       try {
         evaluation = evaluate(design);
@@ -221,7 +204,7 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
       const { compatibleIduIds: _ids, controllers, accessoryOptions, ...result } = evaluation;
       return json({
         outdoorUnit: odu.model,
-        designConditions: { location: loc ? `${loc.city}, ${loc.state} (${loc.id})` : undefined, coolingOutdoorDbF: conditions.coolOutdoorDbF, heatingOutdoorDbF: conditions.heatOutdoorDbF, heatingOutdoorWbF: conditions.heatOutdoorWbF, altitudeFt: conditions.altitudeFt },
+        designConditions: { location: loc ? `${loc.city}, ${loc.state} (${loc.id})` : undefined, ...(locationNote && { locationMatch: locationNote }), coolingOutdoorDbF: conditions.coolOutdoorDbF, heatingOutdoorDbF: conditions.heatOutdoorDbF, heatingOutdoorWbF: conditions.heatOutdoorWbF, altitudeFt: conditions.altitudeFt },
         units: Object.fromEntries(idus.map((p) => [p.key, { model: iduById.get(p.iduId)?.model, room: p.room }])),
         ...result,
         controllerOptions: Object.fromEntries(Object.entries(controllers).map(([k, v]) => [k, v.map((c) => c.model)])),
